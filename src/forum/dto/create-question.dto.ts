@@ -1,5 +1,12 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsString, MinLength, MaxLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ForumTopic } from '@prisma/client';
+import {
+  IsEnum,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 
 export class CreateQuestionDto {
   @ApiProperty({
@@ -19,4 +26,10 @@ export class CreateQuestionDto {
   @IsString()
   @MinLength(20)
   content: string;
+
+  // Formda zorunlu; konu göndermeyen eski istemciler için burada isteğe bağlı.
+  @ApiPropertyOptional({ enum: ForumTopic, example: ForumTopic.KAYGI })
+  @IsOptional()
+  @IsEnum(ForumTopic, { message: 'Geçerli bir konu seçin' })
+  topic?: ForumTopic;
 }

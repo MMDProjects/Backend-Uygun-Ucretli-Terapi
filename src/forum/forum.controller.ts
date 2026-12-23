@@ -6,6 +6,7 @@ import {
   Body,
   Param,
   Query,
+  ParseEnumPipe,
   ParseUUIDPipe,
 } from '@nestjs/common';
 import {
@@ -23,7 +24,7 @@ import { Public } from '../common/decorators/public.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { parsePagination } from '../common/pagination';
-import type { User } from '@prisma/client';
+import { ForumTopic, type User } from '@prisma/client';
 
 @ApiTags('forum')
 @Controller('forum')
@@ -51,9 +52,25 @@ export class ForumController {
   })
   @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
   @ApiQuery({ name: 'limit', required: false, type: Number, example: 10 })
-  findAll(@Query('page') page?: string, @Query('limit') limit?: string) {
+  @ApiQuery({ name: 'topic', required: false, enum: ForumTopic })
+  findAll(
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('topic', new ParseEnumPipe(ForumTopic, { optional: true }))
+    topic?: ForumTopic,
+  ) {
     const p = parsePagination(page, limit, { defaultLimit: 10, maxLimit: 50 });
-    return this.forumService.findAllPublic(p.page, p.limit);
+    return this.forumService.findAllPublic(p.page, p.limit, topic);
+  }
+
+  @Public()
+  @Get('experts')
+  @ApiOperation({
+    summary: 'Forumda yanıt veren uzmanlar (public)',
+    description: 'Yayında olan ve onaylı cevabı bulunan uzmanlar.',
+  })
+  findAnsweringExperts() {
+    return this.forumService.findAnsweringExperts();
   }
 
   @Public()

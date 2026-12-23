@@ -8,7 +8,37 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CreateQuestionDto } from './dto/create-question.dto';
 import { AssignQuestionDto } from './dto/assign-question.dto';
 import { CreateAnswerDto } from './dto/create-answer.dto';
-import { User } from '@prisma/client';
+import { ForumTopic, Prisma, User } from '@prisma/client';
+
+const MAX_ANSWERING_EXPERTS = 8;
+
+// Herkese açık soru alanları. Soruyu soranın kimliği (userId) buraya eklenmez.
+const PUBLIC_QUESTION_SELECT = {
+  id: true,
+  title: true,
+  content: true,
+  topic: true,
+  status: true,
+  createdAt: true,
+  updatedAt: true,
+  answers: {
+    where: { isApproved: true },
+    orderBy: { createdAt: 'asc' },
+    select: {
+      content: true,
+      createdAt: true,
+      expertProfile: {
+        select: {
+          id: true,
+          title: true,
+          avatarUrl: true,
+          isPublished: true,
+          user: { select: { firstName: true, lastName: true } },
+        },
+      },
+    },
+  },
+} satisfies Prisma.ForumQuestionSelect;
 
 @Injectable()
 export class ForumService {
@@ -20,12 +50,13 @@ export class ForumService {
     });
   }
 
-  async findAllPublic(page = 1, limit = 10) {
+  async findAllPublic(page = 1, limit = 10, topic?: ForumTopic) {
     const skip = (page - 1) * limit;
     // Sadece en az 1 onaylı cevabı olan sorular public listede görünür
     const where = {
       status: 'CEVAPLANDI' as const,
       answers: { some: { isApproved: true } },
+      ...(topic && { topic }),
     };
     const [data, total] = await this.prisma.$transaction([
       this.prisma.forumQuestion.findMany({
@@ -33,22 +64,7 @@ export class ForumService {
         skip,
         take: limit,
         orderBy: { createdAt: 'desc' },
-        include: {
-          answers: {
-            where: { isApproved: true },
-            select: {
-              content: true,
-              createdAt: true,
-              expertProfile: {
-                select: {
-                  title: true,
-                  avatarUrl: true,
-                  user: { select: { firstName: true, lastName: true } },
-                },
-              },
-            },
-          },
-        },
+        select: PUBLIC_QUESTION_SELECT,
       }),
       this.prisma.forumQuestion.count({ where }),
     ]);
@@ -58,23 +74,46 @@ export class ForumService {
   async findOnePublic(id: string) {
     const q = await this.prisma.forumQuestion.findFirst({
       where: { id, status: 'CEVAPLANDI' },
-      include: {
-        answers: {
-          where: { isApproved: true },
-          include: {
-            expertProfile: {
-              select: {
-                title: true,
-                avatarUrl: true,
-                user: { select: { firstName: true, lastName: true } },
-              },
-            },
-          },
-        },
-      },
+      select: PUBLIC_QUESTION_SELECT,
     });
     if (!q) throw new NotFoundException('Soru bulunamadı');
     return q;
+  }
+
+  // Yayında olan ve forumda en az bir onaylı cevabı bulunan uzmanlar.
+  async findAnsweringExperts() {
+    const experts = await this.prisma.expertProfile.findMany({
+      where: {
+        isPublished: true,
+        forumAnswers: { some: { isApproved: true } },
+      },
+      select: {
+        id: true,
+        title: true,
+        avatarUrl: true,
+        user: { select: { firstName: true, lastName: true } },
+        _count: {
+          select: { forumAnswers: { where: { isApproved: true } } },
+        },
+      },
+    });
+    return experts
+      .map(({ _count, ...expert }) => ({
+        ...expert,
+        answerCount: _count.forumAnswers,
+      }))
+      .sort((a, b) => b.answerCount - a.answerCount)
+      .slice(0, MAX_ANSWERING_EXPERTS);
+  }
+
+  async updateTopic(id: string, topic: ForumTopic) {
+    const q = await this.prisma.forumQuestion.findUnique({ where: { id } });
+    if (!q) throw new NotFoundException('Soru bulunamadı');
+    return this.prisma.forumQuestion.update({
+      where: { id },
+      data: { topic },
+      select: { id: true, topic: true },
+    });
   }
 
   async assignQuestion(id: string, dto: AssignQuestionDto) {
@@ -168,6 +207,7 @@ export class ForumService {
         id: true,
         title: true,
         content: true,
+        topic: true,
         status: true,
         createdAt: true,
       },

@@ -38,6 +38,7 @@ import {
   RequestStatus,
   ApprovalStatus,
   ContactFormStatus,
+  ForumTopic,
   QuestionStatus,
   Prisma,
   Role,
@@ -781,6 +782,10 @@ export class AdminService {
     }
 
     return result;
+  }
+
+  async updateForumQuestionTopic(id: string, topic: ForumTopic) {
+    return this.forumService.updateTopic(id, topic);
   }
 
   async approveForumQuestion(id: string) {
