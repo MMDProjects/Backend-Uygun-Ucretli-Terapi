@@ -63,6 +63,16 @@ enum QuestionStatus {
   CEVAPLANDI
 }
 
+// Forum sorularının konusu; ekran adları frontend'de tutulur.
+enum ForumTopic {
+  AILE
+  ILISKI
+  KAYGI
+  COCUK
+  KENDIM
+  IS_OKUL
+}
+
 enum RequestStatus {
   BEKLEMEDE
   UZMANA_YONLENDIRILDI
@@ -214,12 +224,15 @@ model ForumQuestion {
 
   title     String
   content   String         @db.Text
+  // Konu alanından önce sorulan sorularda boş; admin panelden seçilir.
+  topic     ForumTopic?
   status    QuestionStatus @default(ONAY_BEKLIYOR)
   createdAt DateTime       @default(now())
   updatedAt DateTime       @updatedAt
 
   answers ForumAnswer[]
 
+  @@index([status, topic, createdAt])
   @@map("forum_questions")
 }
 

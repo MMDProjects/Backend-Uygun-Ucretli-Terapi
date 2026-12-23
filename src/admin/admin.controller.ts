@@ -31,6 +31,7 @@ import { UpsertSssDto } from './dto/upsert-sss.dto';
 import { UpsertPackageDto } from './dto/upsert-package.dto';
 import { Roles } from '../common/decorators/roles.decorator';
 import { AssignQuestionDto } from '../forum/dto/assign-question.dto';
+import { UpdateQuestionTopicDto } from '../forum/dto/update-question-topic.dto';
 import { RequestStatus, ApprovalStatus } from '@prisma/client';
 import {
   IsEnum,
@@ -328,6 +329,14 @@ export class AdminController {
     @Body() dto: AssignQuestionDto,
   ) {
     return this.adminService.assignForumQuestion(id, dto.expertProfileId);
+  }
+
+  @Patch('forum/questions/:id/topic')
+  updateForumQuestionTopic(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateQuestionTopicDto,
+  ) {
+    return this.adminService.updateForumQuestionTopic(id, dto.topic);
   }
 
   @Patch('forum/questions/:id/approve')
