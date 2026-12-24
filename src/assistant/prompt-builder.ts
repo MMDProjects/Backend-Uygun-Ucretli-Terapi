@@ -21,7 +21,7 @@ const KNOWLEDGE_ITEM_MAX_CHARS = 1200;
 const KNOWLEDGE_HEADER =
   '[BİLGİ BANKASI — ilgili kayıtlar; öncelikli kaynak. Prompttaki kurallar her zaman geçerli.]';
 const NO_KNOWLEDGE_NOTE =
-  "[BİLGİ BANKASI — bu konuda kayıt bulunamadı. Cevap yukarıdaki sistem bilgilerinde yoksa tahmin etme; personel_aktar_tool ile 'bilinmeyen_konu' sebebiyle devret.]";
+  '[BİLGİ BANKASI — bu konuda kayıt bulunamadı. Cevap yukarıdaki sistem bilgilerinde yoksa tahmin etme; talimattaki bilmediğin konu kuralını uygula.]';
 
 @Injectable()
 export class PromptBuilder {

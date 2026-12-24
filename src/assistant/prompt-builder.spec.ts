@@ -1,5 +1,3 @@
-import * as fs from 'fs';
-import * as path from 'path';
 import { ConfigService } from '@nestjs/config';
 import { Channel, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -11,10 +9,6 @@ import {
 import { CRISIS_MESSAGE } from './crisis-message';
 
 const PRICE_PLACEHOLDER = '{{FIYAT_TABLOSU}}';
-const PROMPT_MD_PATH = path.resolve(__dirname, '../../../prompt.md');
-// prompt.md repo dışında; CI'da yoksa yalnızca karşılaştırma testi atlanır
-const hasPromptMd = fs.existsSync(PROMPT_MD_PATH);
-
 function buildPrismaMock() {
   return {
     package: {
@@ -100,7 +94,7 @@ describe('PromptBuilder', () => {
       const { builder } = build();
       const result = builder.buildKnowledgeContext([]);
       expect(result).toContain('kayıt bulunamadı');
-      expect(result).toContain("'bilinmeyen_konu'");
+      expect(result).toContain('talimattaki bilmediğin konu kuralını');
     });
 
     it('bilgi maddelerini soru-cevap olarak bloğa çevirir', () => {
@@ -184,21 +178,17 @@ describe('PromptBuilder', () => {
   });
 
   describe('prompt dosyası', () => {
-    (hasPromptMd ? it : it.skip)(
-      'prompt.md fiyat tablosu dışındaki tüm metni ELIF_SYSTEM_PROMPT içinde taşır',
-      () => {
-        const normalize = (text: string) => text.replace(/\r\n/g, '\n');
-        const source = normalize(fs.readFileSync(PROMPT_MD_PATH, 'utf8'));
-        const rebuilt = normalize(
-          ELIF_SYSTEM_PROMPT.replace(
-            PRICE_PLACEHOLDER,
-            () => PROMPT_PRICE_TABLE,
-          ),
-        );
+    it('varsayılan talimat güncel fiyatları yer tutucudan alır', () => {
+      const prompt = ELIF_SYSTEM_PROMPT.replace(
+        PRICE_PLACEHOLDER,
+        () => PROMPT_PRICE_TABLE,
+      );
 
-        expect(rebuilt).toBe(source);
-      },
-    );
+      expect(ELIF_SYSTEM_PROMPT).toContain(PRICE_PLACEHOLDER);
+      expect(PROMPT_PRICE_TABLE).toContain('1.800 TL');
+      expect(PROMPT_PRICE_TABLE).not.toContain('1.200 TL');
+      expect(prompt).not.toContain('yecamer.com.tr/paketler');
+    });
 
     it('CRISIS_MESSAGE sabiti tanımlı ve boş değil', () => {
       expect(CRISIS_MESSAGE.length).toBeGreaterThan(0);

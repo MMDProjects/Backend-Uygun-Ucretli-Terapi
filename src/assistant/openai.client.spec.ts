@@ -47,6 +47,52 @@ describe('OpenAiClient', () => {
     });
   });
 
+  describe('model parametreleri', () => {
+    async function sentBody(env: Record<string, string>) {
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse({ choices: [{ message: { content: 'ok' } }] }),
+      );
+      const client = new OpenAiClient(
+        buildConfig({ OPENAI_API_KEY: 'sk-test', ...env }),
+      );
+      await client.chat({
+        messages: [{ role: 'user', content: 'merhaba' }],
+        maxTokens: 600,
+        temperature: 0.4,
+      });
+      const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+      return JSON.parse(init.body as string) as Record<string, unknown>;
+    }
+
+    it.each<Record<string, string>>([{}, { OPENAI_MODEL: '' }])(
+      'model ayarlanmamışsa gpt-6-luna kullanır (%o)',
+      async (env) => {
+        const body = await sentBody(env);
+
+        expect(body.model).toBe('gpt-6-luna');
+        expect(body.max_completion_tokens).toBe(600);
+        expect(body.reasoning_effort).toBe('none');
+        expect(body).not.toHaveProperty('max_tokens');
+        expect(body).not.toHaveProperty('temperature');
+      },
+    );
+
+    it('gpt-5 ailesinde de temperature göndermez', async () => {
+      const body = await sentBody({ OPENAI_MODEL: 'gpt-5.1-mini' });
+
+      expect(body.reasoning_effort).toBe('none');
+      expect(body).not.toHaveProperty('temperature');
+    });
+
+    it('diğer modellerde temperature gider, reasoning_effort gitmez', async () => {
+      const body = await sentBody({ OPENAI_MODEL: 'gpt-4o-mini' });
+
+      expect(body.temperature).toBe(0.4);
+      expect(body.max_completion_tokens).toBe(600);
+      expect(body).not.toHaveProperty('reasoning_effort');
+    });
+  });
+
   describe('chat', () => {
     it('doğru URL, header ve gövde ile istek atar', async () => {
       fetchSpy.mockResolvedValueOnce(

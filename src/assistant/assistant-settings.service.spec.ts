@@ -82,6 +82,43 @@ describe('AssistantSettingsService', () => {
     expect(prisma.systemSetting.create).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [{}, 300, 10],
+    [
+      {
+        ASSISTANT_SHADOW_DRAFT_LIMIT: '0',
+        ASSISTANT_SHADOW_CONVERSATION_LIMIT: '3',
+      },
+      0,
+      3,
+    ],
+    [
+      {
+        ASSISTANT_SHADOW_DRAFT_LIMIT: '',
+        ASSISTANT_SHADOW_CONVERSATION_LIMIT: '-1',
+      },
+      300,
+      10,
+    ],
+  ])(
+    'gölge kullanımını ve sınırları döner (%o)',
+    async (env: Record<string, string>, limit, perConversationLimit) => {
+      const prisma = buildPrisma({ shadowDraftCount: 7 });
+      const service = new AssistantSettingsService(
+        prisma as unknown as PrismaService,
+        {
+          get: jest.fn((key: string) => env[key]),
+        } as unknown as ConfigService,
+      );
+
+      expect((await service.getSettings()).shadowUsage).toEqual({
+        used: 7,
+        limit,
+        perConversationLimit,
+      });
+    },
+  );
+
   it('boş bilgilendirme metnini null yapar', async () => {
     const prisma = buildPrisma({ id: 's1', assistantMode: AssistantMode.OFF });
     const service = new AssistantSettingsService(

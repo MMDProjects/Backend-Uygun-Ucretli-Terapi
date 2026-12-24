@@ -50,14 +50,27 @@ export interface InstagramEcho {
   externalContactId: string; // recipient.id: danışan
   metaMessageId: string;
   content: string;
+  // Meta'daki gönderim zamanı; okunamazsa boş.
+  timestamp?: Date;
   // Bekleme modunda (standby) gelen kopya; konuşma devralınmaz.
   standby?: boolean;
 }
 
 const ECHO_RECHECK_MS = 5000;
 const ECHO_MATCH_WINDOW_MS = 60000;
+const MIN_MILLIS_TIMESTAMP = 1e12;
 const DEFAULT_CRISIS_LOCK_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Instagram olay zamanı milisaniyedir. Saniye gibi görünen ya da okunamayan
+// değer kullanılmaz; ileri tarih şimdiye çekilir.
+function parseEchoTime(timestamp: unknown): Date | undefined {
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
+    return undefined;
+  }
+  if (timestamp < MIN_MILLIS_TIMESTAMP) return undefined;
+  return new Date(Math.min(timestamp, Date.now()));
+}
 
 type WhatsAppMessage = NonNullable<
   MetaWhatsAppChange['value']['messages']
@@ -117,10 +130,12 @@ export class WebhooksService {
       for (const [events, standby] of sources) {
         for (const event of events ?? []) {
           if (!event.message?.is_echo || event.message.is_deleted) continue;
+          const timestamp = parseEchoTime(event.timestamp);
           result.push({
             externalContactId: event.recipient.id,
             metaMessageId: event.message.mid,
             content: event.message.text || `${UNSUPPORTED_PREFIX}]`,
+            ...(timestamp ? { timestamp } : {}),
             ...(standby ? { standby: true } : {}),
           });
         }
@@ -318,6 +333,8 @@ export class WebhooksService {
           externalSource: 'instagram_app',
           content: echo.content,
           metaMessageId: echo.metaMessageId,
+          // İşleme gecikmesi sırayı bozmasın diye gönderim anı yazılır.
+          ...(echo.timestamp ? { createdAt: echo.timestamp } : {}),
         },
       });
     } catch (err) {
@@ -370,7 +387,8 @@ export class WebhooksService {
   }
 
   // Son dakikada aynı metinle kaydedilmiş, kimliği boş bir bot/personel
-  // mesajı varsa kimliği bu echo'ya bağlar.
+  // mesajı varsa kimliği bu echo'ya bağlar. Taslak gönderilmediği için
+  // hiçbir echo ona ait olamaz.
   private async linkEchoToRecentMessage(
     conversationId: string,
     echo: InstagramEcho,
@@ -381,6 +399,7 @@ export class WebhooksService {
         senderType: { in: [SenderType.BOT, SenderType.AGENT] },
         content: echo.content,
         metaMessageId: null,
+        isDraft: false,
         createdAt: { gte: new Date(Date.now() - ECHO_MATCH_WINDOW_MS) },
       },
       orderBy: { createdAt: 'desc' },

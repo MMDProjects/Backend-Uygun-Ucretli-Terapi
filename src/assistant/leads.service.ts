@@ -30,6 +30,28 @@ const SERVICE_MAP: Record<string, ServiceType> = {
 
 const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
 
+// Kayıt öncesi girdi kontrolü; hata yoksa null. Gölge turu da aynı metni kullanır.
+export function leadInputError(
+  channel: Channel,
+  contactPhone: string | null,
+  args: LeadToolArgs,
+): string | null {
+  if (
+    channel === Channel.INSTAGRAM &&
+    !(contactPhone ?? (args.telefon?.trim() || null))
+  ) {
+    return 'Telefon numarası alınmadan arama talebi kaydedilemez. Danışandan telefon numarasını isteyin.';
+  }
+  if (!SERVICE_MAP[args.hizmet]) {
+    return `Geçersiz hizmet türü: ${args.hizmet}. Hizmet türünü danışanla netleştirin.`;
+  }
+  return null;
+}
+
+export function leadSavedMessage(preferredCallTime: string): string {
+  return `Arama talebi kaydedildi. Ekibimiz danışanı "${preferredCallTime}" tercihine göre arayacak.`;
+}
+
 @Injectable()
 export class LeadsService {
   private readonly logger = new Logger(LeadsService.name);
@@ -50,21 +72,15 @@ export class LeadsService {
     const telefon = args.telefon?.trim() || null;
     const phone = contact.phone ?? telefon;
 
-    if (conversation.channel === Channel.INSTAGRAM && !phone) {
-      return {
-        ok: false,
-        message:
-          'Telefon numarası alınmadan arama talebi kaydedilemez. Danışandan telefon numarasını isteyin.',
-      };
+    const inputError = leadInputError(
+      conversation.channel,
+      contact.phone,
+      args,
+    );
+    if (inputError) {
+      return { ok: false, message: inputError };
     }
-
     const serviceType = SERVICE_MAP[args.hizmet];
-    if (!serviceType) {
-      return {
-        ok: false,
-        message: `Geçersiz hizmet türü: ${args.hizmet}. Hizmet türünü danışanla netleştirin.`,
-      };
-    }
 
     const recent = await this.prisma.lead.findFirst({
       where: {
@@ -146,7 +162,7 @@ export class LeadsService {
 
     return {
       ok: true,
-      message: `Arama talebi kaydedildi. Ekibimiz danışanı "${args.arama_saati}" tercihine göre arayacak.`,
+      message: leadSavedMessage(args.arama_saati),
     };
   }
 }

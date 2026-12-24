@@ -423,6 +423,8 @@ model SystemSetting {
   reminderQuietEnd            Int           @default(9)
   campaignsEnabled            Boolean       @default(false)
   campaignUnitPrice           Decimal?      @db.Decimal(10, 4)
+  // Gölge/standby turlarında ayrılan toplam taslak hakkı.
+  shadowDraftCount            Int           @default(0)
   createdAt                   DateTime      @default(now())
   updatedAt                   DateTime      @updatedAt
 
@@ -492,21 +494,23 @@ model Contact {
 }
 
 model Conversation {
-  id             String             @id @default(uuid())
-  contactId      String
-  contact        Contact            @relation(fields: [contactId], references: [id], onDelete: Cascade)
-  channel        Channel
-  isBotActive    Boolean            @default(true)
-  status         ConversationStatus @default(OPEN)
-  flaggedCrisis  Boolean            @default(false)
-  handoffReason  String?
-  handoffSummary String?
-  handedOffAt    DateTime?
-  assignedUserId String?
-  assignedUser   User?              @relation("ConversationAssignee", fields: [assignedUserId], references: [id], onDelete: SetNull)
-  assignedAt     DateTime?
-  createdAt      DateTime           @default(now())
-  lastMessageAt  DateTime           @default(now())
+  id               String             @id @default(uuid())
+  contactId        String
+  contact          Contact            @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  channel          Channel
+  isBotActive      Boolean            @default(true)
+  status           ConversationStatus @default(OPEN)
+  flaggedCrisis    Boolean            @default(false)
+  handoffReason    String?
+  handoffSummary   String?
+  handedOffAt      DateTime?
+  assignedUserId   String?
+  assignedUser     User?              @relation("ConversationAssignee", fields: [assignedUserId], references: [id], onDelete: SetNull)
+  assignedAt       DateTime?
+  createdAt        DateTime           @default(now())
+  lastMessageAt    DateTime           @default(now())
+  // Bu konuşmada gölge/standby turlarında ayrılan taslak hakkı.
+  shadowDraftCount Int                @default(0)
 
   messages            Message[]
   leads               Lead[]

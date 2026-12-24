@@ -7,6 +7,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { AssistantMode } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { readShadowLimits } from './shadow-limit';
 
 const CACHE_TTL_MS = 5000;
 const MAX_NOTICE_CHARS = 1000;
@@ -16,6 +17,7 @@ export interface AssistantSettingsView {
   envEnabled: boolean;
   effectiveMode: AssistantMode;
   noticeText: string | null;
+  shadowUsage: { used: number; limit: number; perConversationLimit: number };
 }
 
 @Injectable()
@@ -51,14 +53,24 @@ export class AssistantSettingsService {
 
   async getSettings(): Promise<AssistantSettingsView> {
     const setting = await this.prisma.systemSetting.findFirst({
-      select: { assistantMode: true, assistantNoticeText: true },
+      select: {
+        assistantMode: true,
+        assistantNoticeText: true,
+        shadowDraftCount: true,
+      },
     });
     const effectiveMode = await this.getEffectiveMode();
+    const limits = readShadowLimits(this.config);
     return {
       mode: setting?.assistantMode ?? AssistantMode.OFF,
       envEnabled: this.envEnabled,
       effectiveMode,
       noticeText: setting?.assistantNoticeText ?? null,
+      shadowUsage: {
+        used: setting?.shadowDraftCount ?? 0,
+        limit: limits.total,
+        perConversationLimit: limits.perConversation,
+      },
     };
   }
 

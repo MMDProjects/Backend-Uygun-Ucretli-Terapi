@@ -23,7 +23,12 @@ import {
   PERSONEL_SEBEP_VALUES,
   PersonelSebep,
 } from './assistant-tools';
-import { LeadsService, LeadToolArgs } from './leads.service';
+import {
+  leadInputError,
+  leadSavedMessage,
+  LeadsService,
+  LeadToolArgs,
+} from './leads.service';
 import { HandoffService } from './handoff.service';
 import { InboxEventsService } from '../inbox-events/inbox-events.service';
 import { CRISIS_MESSAGE } from './crisis-message';
@@ -34,6 +39,7 @@ import {
   PromptAddenda,
   PromptVersionsService,
 } from './prompt-versions.service';
+import { readShadowLimits, reserveShadowDraft } from './shadow-limit';
 
 const MAX_TOOL_TURNS = 3;
 const DEFAULT_HISTORY_LIMIT = 20;
@@ -51,8 +57,11 @@ export const MEDIA_REPLY =
   'Sesli mesaj ve görselleri şu an açamıyorum. Yazılı olarak iletirseniz hemen yardımcı olayım; dilerseniz sizi ekibimize de aktarabilirim.';
 const MEDIA_HANDOFF_SUMMARY =
   'Danışan medya mesajı gönderiyor (sesli mesaj/görsel)';
-const SHADOW_TOOL_RESULT =
+const PREVIEW_TOOL_RESULT =
   'Gölge mod: işlem kaydedilmedi, danışana normal şekilde cevap yaz.';
+const HANDOFF_TOOL_RESULT =
+  'Konuşma ekip personeline devredildi. Danışana kısa bir bilgilendirme mesajı yazın.';
+const INVALID_REASON_RESULT = 'Geçersiz devir sebebi.';
 // Gölge modda kayıt yerine taslağa yazılan araçlar.
 const DRAFT_TOOL_NAMES = ['lead_tool', 'personel_aktar_tool'];
 
@@ -384,9 +393,18 @@ export class AssistantService {
         return;
       }
 
+      // Hak ilk OpenAI isteğinden önce ayrılır; hata ya da boş cevap da hak yer.
+      if (shadow && !(await this.reserveDraftSlot(conversationId))) {
+        return;
+      }
+
       // Kayda giden metin birleşik orijinal metindir; arama yeniden yazılmış sorguyla yapılır.
-      const combined = await this.buildSearchQuery(conversationId, latestText);
-      const history = await this.loadHistory(conversationId);
+      const combined = await this.buildSearchQuery(
+        conversationId,
+        latestText,
+        shadow,
+      );
+      const history = await this.loadHistory(conversationId, shadow);
       const { query, search } = await this.searchKnowledge(combined, history);
       if (search.items.length === 0) {
         await this.knowledge.recordUnanswered(
@@ -462,6 +480,10 @@ export class AssistantService {
         `Asistan yanıtı üretilemedi (${conversationId})`,
         err as Error,
       );
+      // Gölge ve standby turunda konuşmanın durumu değişmez.
+      if (shadow) {
+        return;
+      }
       await this.handoffService
         .handoff(conversationId, 'bilinmeyen_konu', 'Asistan hata verdi')
         .catch((handoffErr) =>
@@ -514,16 +536,48 @@ export class AssistantService {
     }
   }
 
+  private async reserveDraftSlot(conversationId: string): Promise<boolean> {
+    const full = await reserveShadowDraft(
+      this.prisma,
+      conversationId,
+      readShadowLimits(this.config),
+    );
+    if (full) {
+      this.logger.warn(
+        `Gölge taslak sınırı doldu (${full === 'total' ? 'toplam' : 'konuşma'}), taslak üretilmedi (${conversationId})`,
+      );
+      return false;
+    }
+    return true;
+  }
+
   // Son gönderilen BOT/AGENT mesajından sonraki danışan mesajlarının birleşimi.
+  // Taslak turunda, son danışan metninden sonra başka bir sistemin verdiği
+  // cevaplar sorguyu kesmez.
   private async buildSearchQuery(
     conversationId: string,
     latestText: string,
+    draft: boolean,
   ): Promise<string> {
+    const lastClientText = draft
+      ? await this.prisma.message.findFirst({
+          where: {
+            conversationId,
+            senderType: SenderType.CLIENT,
+            NOT: { content: { startsWith: UNSUPPORTED_PREFIX } },
+          },
+          orderBy: { createdAt: 'desc' },
+          select: { createdAt: true },
+        })
+      : null;
     const lastReply = await this.prisma.message.findFirst({
       where: {
         conversationId,
         senderType: { in: [SenderType.BOT, SenderType.AGENT] },
         isDraft: false,
+        ...(lastClientText
+          ? { createdAt: { lt: lastClientText.createdAt } }
+          : {}),
       },
       orderBy: { createdAt: 'desc' },
       select: { createdAt: true },
@@ -770,7 +824,10 @@ export class AssistantService {
     // Önizlemede ve gölge modda kayıt ya da devir yapılmaz; çağrı yalnızca not düşülür.
     if (ctx.simulate || (ctx.shadow && DRAFT_TOOL_NAMES.includes(name))) {
       ctx.calls.push({ name, args: args as Prisma.InputJsonObject });
-      return SHADOW_TOOL_RESULT;
+      if (ctx.simulate || !conversation) {
+        return PREVIEW_TOOL_RESULT;
+      }
+      return this.shadowToolResult(conversation, name, args);
     }
     // Yalnızca önizleme konuşmasız çalışır; yukarıdaki dal bunu kapsar.
     if (!conversation) {
@@ -789,17 +846,36 @@ export class AssistantService {
     if (name === 'personel_aktar_tool') {
       const sebep = args.sebep as PersonelSebep;
       if (!PERSONEL_SEBEP_VALUES.includes(sebep)) {
-        return 'Geçersiz devir sebebi.';
+        return INVALID_REASON_RESULT;
       }
       await this.handoffService.handoff(
         conversation.id,
         sebep,
         typeof args.ozet === 'string' ? args.ozet : '',
       );
-      return 'Konuşma ekip personeline devredildi. Danışana kısa bir bilgilendirme mesajı yazın.';
+      return HANDOFF_TOOL_RESULT;
     }
 
     return `Bilinmeyen araç: ${name}`;
+  }
+
+  // Gölge turunda taslağın canlıdakine benzemesi için modele canlıda dönecek
+  // metin verilir; kayıt, devir ya da bildirim yapılmaz.
+  private shadowToolResult(
+    conversation: ConversationWithContact,
+    name: string,
+    args: Record<string, unknown>,
+  ): string {
+    if (name === 'personel_aktar_tool') {
+      return PERSONEL_SEBEP_VALUES.includes(args.sebep as PersonelSebep)
+        ? HANDOFF_TOOL_RESULT
+        : INVALID_REASON_RESULT;
+    }
+    const lead = args as unknown as LeadToolArgs;
+    return (
+      leadInputError(conversation.channel, conversation.contact.phone, lead) ??
+      leadSavedMessage(lead.arama_saati)
+    );
   }
 
   private async loadConversation(
@@ -811,7 +887,12 @@ export class AssistantService {
     });
   }
 
-  private async loadHistory(conversationId: string): Promise<OpenAiMessage[]> {
+  // Taslak turunda model, cevaplayacağı danışan metninden sonraki bot/personel
+  // cevaplarını ve metin olmayan personel kopyalarını görmez.
+  private async loadHistory(
+    conversationId: string,
+    draft: boolean,
+  ): Promise<OpenAiMessage[]> {
     const limit = this.historyLimit();
     const rows = await this.prisma.message.findMany({
       where: { conversationId, isDraft: false },
@@ -819,14 +900,28 @@ export class AssistantService {
       take: limit,
     });
 
+    const ordered = [...rows].reverse();
+    const lastClientText = ordered.reduce(
+      (last, row, index) =>
+        row.senderType === SenderType.CLIENT && !isUnsupported(row.content)
+          ? index
+          : last,
+      -1,
+    );
     const messages: OpenAiMessage[] = [];
-    for (const row of [...rows].reverse()) {
+    for (const [index, row] of ordered.entries()) {
       const content = row.content.slice(0, HISTORY_MESSAGE_MAX_CHARS);
       if (row.senderType === SenderType.CLIENT) {
         if (!isUnsupported(row.content)) {
           messages.push({ role: 'user', content });
         }
-      } else {
+        continue;
+      }
+      const hidden =
+        draft &&
+        (index > lastClientText ||
+          (row.senderType === SenderType.AGENT && isUnsupported(row.content)));
+      if (!hidden) {
         messages.push({ role: 'assistant', content });
       }
     }
