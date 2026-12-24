@@ -94,7 +94,7 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
     function: {
       name: 'personel_aktar_tool',
       description:
-        'Konuşmayı ekip personeline devreder. Randevu değişikliği, paket sorusu, şikayet, yetkili talebi, konum/idari konu, bilinmeyen konu veya acil durumda çağır.',
+        'Konuşmayı ekip personeline devreder. Yalnızca sistem talimatının personele aktarım için izin verdiği durumlarda çağır.',
       parameters: {
         type: 'object',
         properties: {

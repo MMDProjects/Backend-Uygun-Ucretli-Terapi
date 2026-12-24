@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   AssistantService,
@@ -23,8 +24,14 @@ const CONVERSATION = {
 };
 
 function buildPrismaMock() {
-  return {
+  const prisma = {
+    $transaction: jest.fn<any, any>(),
+    systemSetting: {
+      findFirst: jest.fn<any, any>().mockResolvedValue({ id: 'settings-1' }),
+      updateMany: jest.fn<any, any>().mockResolvedValue({ count: 1 }),
+    },
     conversation: {
+      updateMany: jest.fn<any, any>().mockResolvedValue({ count: 1 }),
       findUnique: jest.fn<any, any>().mockResolvedValue(CONVERSATION),
       update: jest.fn<any, any>().mockResolvedValue({}),
       count: jest.fn<any, any>().mockResolvedValue(0),
@@ -50,6 +57,10 @@ function buildPrismaMock() {
       findFirst: jest.fn<any, any>().mockResolvedValue(null),
     },
   };
+  prisma.$transaction.mockImplementation((run: (tx: unknown) => unknown) =>
+    run(prisma),
+  );
+  return prisma;
 }
 
 const PHONE_CONTACT = {
@@ -803,7 +814,13 @@ describe('gölge mod (SHADOW)', () => {
       role: 'tool',
       tool_call_id: 'call-1',
       content:
-        'Gölge mod: işlem kaydedilmedi, danışana normal şekilde cevap yaz.',
+        'Arama talebi kaydedildi. Ekibimiz danışanı "14:00" tercihine göre arayacak.',
+    });
+    expect(deps.openai.chat.mock.calls[1][0].messages).toContainEqual({
+      role: 'tool',
+      tool_call_id: 'call-2',
+      content:
+        'Konuşma ekip personeline devredildi. Danışana kısa bir bilgilendirme mesajı yazın.',
     });
     expect(deps.prisma.message.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -1602,5 +1619,245 @@ describe('aydınlatma metni', () => {
 
       expect(systemMessage(deps)).not.toContain('WA EKI');
     });
+  });
+});
+
+describe('gölge taslak sınırı', () => {
+  const answer = { content: 'Taslak', toolCalls: [] };
+
+  it('hakkı ilk OpenAI isteğinden ve aramadan önce iki sayaçta ayırır', async () => {
+    const deps = buildDeps('SHADOW', { ASSISTANT_QUERY_REWRITE: 'true' });
+    deps.prisma.message.findMany.mockResolvedValue([
+      { senderType: 'CLIENT', content: 'Ücret nedir' },
+      { senderType: 'BOT', content: 'Bilgi' },
+      { senderType: 'CLIENT', content: 'Peki süre' },
+    ]);
+    deps.openai.chat.mockResolvedValue(answer);
+
+    await deps.service.handleIncoming('conv-1', 'Peki süre');
+
+    expect(deps.prisma.conversation.updateMany).toHaveBeenCalledWith({
+      where: { id: 'conv-1', shadowDraftCount: { lt: 10 } },
+      data: { shadowDraftCount: { increment: 1 } },
+    });
+    expect(deps.prisma.systemSetting.updateMany).toHaveBeenCalledWith({
+      where: { id: 'settings-1', shadowDraftCount: { lt: 300 } },
+      data: { shadowDraftCount: { increment: 1 } },
+    });
+    const reserved =
+      deps.prisma.systemSetting.updateMany.mock.invocationCallOrder[0];
+    expect(reserved).toBeLessThan(deps.openai.chat.mock.invocationCallOrder[0]);
+    expect(reserved).toBeLessThan(
+      deps.knowledge.search.mock.invocationCallOrder[0],
+    );
+  });
+
+  it.each([
+    ['konuşma', 'conversation'],
+    ['toplam', 'systemSetting'],
+  ] as const)(
+    '%s sınırı dolunca sessizce döner ve tek satır loglar',
+    async (label, model) => {
+      const deps = buildDeps('SHADOW');
+      deps.prisma[model].updateMany.mockResolvedValue({ count: 0 });
+      const log = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+      await deps.service.handleIncoming('conv-1', 'Merhaba');
+
+      expect(deps.openai.chat).not.toHaveBeenCalled();
+      expect(deps.knowledge.search).not.toHaveBeenCalled();
+      expect(deps.knowledge.recordUnanswered).not.toHaveBeenCalled();
+      expect(deps.prisma.message.create).not.toHaveBeenCalled();
+      expect(deps.handoffService.handoff).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls[0][0]).toContain(`(${label})`);
+      log.mockRestore();
+    },
+  );
+
+  it('LIVE modda standby turu sayılır', async () => {
+    const deps = buildDeps('LIVE', { ASSISTANT_SHADOW_DRAFT_LIMIT: '0' });
+    deps.prisma.systemSetting.updateMany.mockResolvedValue({ count: 0 });
+
+    await deps.service.handleIncoming('conv-1', 'Merhaba', { draftOnly: true });
+
+    expect(deps.prisma.systemSetting.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'settings-1', shadowDraftCount: { lt: 0 } },
+      }),
+    );
+    expect(deps.openai.chat).not.toHaveBeenCalled();
+  });
+
+  it('LIVE turunda hak ayrılmaz', async () => {
+    const deps = buildDeps('LIVE');
+    deps.openai.chat.mockResolvedValueOnce(answer);
+
+    await deps.service.handleIncoming('conv-1', 'Merhaba');
+
+    expect(deps.prisma.$transaction).not.toHaveBeenCalled();
+    expect(deps.metaSender.sendText).toHaveBeenCalled();
+  });
+
+  it('sabit medya ve kriz taslakları sayılmaz, sınır doluyken de yazılır', async () => {
+    const deps = buildDeps('SHADOW');
+    deps.prisma.conversation.updateMany.mockResolvedValue({ count: 0 });
+
+    await deps.service.handleIncoming('conv-1', MEDIA, { kind: 'unsupported' });
+    await deps.service.handleCrisis('conv-1');
+
+    expect(deps.prisma.$transaction).not.toHaveBeenCalled();
+    expect(deps.prisma.message.create).toHaveBeenCalledTimes(2);
+    expect(deps.crisisAlert.alert).toHaveBeenCalledWith('conv-1', 'detected');
+  });
+});
+
+describe('taslak turunda hata', () => {
+  it.each([
+    ['SHADOW', undefined],
+    ['LIVE', { draftOnly: true }],
+  ] as const)(
+    '%s modunda hata devre yol açmaz, hak geri verilmez',
+    async (mode, opts) => {
+      const deps = buildDeps(mode);
+      deps.openai.chat.mockRejectedValueOnce(new OpenAiUnavailableError());
+
+      await deps.service.handleIncoming('conv-1', 'Merhaba', opts);
+
+      expect(deps.prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(deps.handoffService.handoff).not.toHaveBeenCalled();
+      expect(deps.prisma.conversation.update).not.toHaveBeenCalled();
+      expect(deps.metaSender.sendText).not.toHaveBeenCalled();
+    },
+  );
+
+  it('boş cevapta da devretmez', async () => {
+    const deps = buildDeps('SHADOW');
+    deps.openai.chat.mockResolvedValueOnce({ content: '', toolCalls: [] });
+
+    await deps.service.handleIncoming('conv-1', 'Merhaba');
+
+    expect(deps.handoffService.handoff).not.toHaveBeenCalled();
+    expect(deps.prisma.message.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('taslak turunda geçmiş', () => {
+  const at = (second: number) =>
+    new Date(Date.UTC(2026, 11, 24, 10, 0, second));
+  // Sorgu en yeniden eskiye döner.
+  const rows = [
+    { senderType: 'AGENT', content: 'Blade cevabı 2', createdAt: at(6) },
+    { senderType: 'BOT', content: 'Sistem cevabı', createdAt: at(5) },
+    { senderType: 'CLIENT', content: 'İkinci soru', createdAt: at(4) },
+    {
+      senderType: 'AGENT',
+      content: '[desteklenmeyen mesaj tipi]',
+      createdAt: at(3),
+    },
+    { senderType: 'AGENT', content: 'Blade cevabı 1', createdAt: at(2) },
+    { senderType: 'CLIENT', content: 'İlk soru', createdAt: at(1) },
+  ];
+
+  async function history(mode: Mode) {
+    const deps = buildDeps(mode);
+    deps.prisma.message.findMany.mockResolvedValue(rows);
+    deps.openai.chat.mockResolvedValueOnce({ content: 'ok', toolCalls: [] });
+    await deps.service.handleIncoming('conv-1', 'İkinci soru');
+    const messages = deps.openai.chat.mock.calls[0][0].messages as {
+      role: string;
+      content: string;
+    }[];
+    return { deps, turns: messages.slice(1).map((m) => m.content) };
+  }
+
+  it('son danışan metninden sonraki cevaplar ve metin olmayan kopyalar gizlenir', async () => {
+    const { turns } = await history('SHADOW');
+
+    expect(turns).toEqual([
+      'İlk soru',
+      'Blade cevabı 1',
+      'İkinci soru\n\n[KANAL] [ŞU AN]',
+    ]);
+  });
+
+  it('LIVE turunda geçmiş olduğu gibi kalır', async () => {
+    const { turns } = await history('LIVE');
+
+    expect(turns).toHaveLength(6);
+    expect(turns).toContain('[desteklenmeyen mesaj tipi]');
+    expect(turns).toContain('Blade cevabı 2');
+  });
+
+  it('arama sorgusu danışan metninden sonraki cevaplarla kesilmez', async () => {
+    const deps = buildDeps('SHADOW');
+    deps.prisma.message.findFirst
+      .mockResolvedValueOnce({ createdAt: at(4) })
+      .mockResolvedValueOnce({ createdAt: at(2) });
+    deps.openai.chat.mockResolvedValueOnce({ content: 'ok', toolCalls: [] });
+
+    await deps.service.handleIncoming('conv-1', 'İkinci soru');
+
+    expect(deps.prisma.message.findFirst).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: expect.objectContaining({ createdAt: { lt: at(4) } }),
+      }),
+    );
+    expect(deps.prisma.message.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ createdAt: { gt: at(2) } }),
+      }),
+    );
+  });
+});
+
+describe('gölge turunda araç cevabı', () => {
+  async function toolResult(name: string, args: Record<string, unknown>) {
+    const deps = buildDeps('SHADOW');
+    deps.prisma.conversation.findUnique.mockResolvedValue({
+      ...CONVERSATION,
+      channel: 'INSTAGRAM',
+      contact: { ...PHONE_CONTACT, phone: null, instagramId: 'ig-1' },
+    });
+    deps.openai.chat
+      .mockResolvedValueOnce({
+        content: null,
+        toolCalls: [{ id: 'c1', name, arguments: JSON.stringify(args) }],
+      })
+      .mockResolvedValueOnce({ content: 'Taslak', toolCalls: [] });
+    await deps.service.handleIncoming('conv-1', 'Merhaba');
+    expect(deps.leads.createFromTool).not.toHaveBeenCalled();
+    expect(deps.handoffService.handoff).not.toHaveBeenCalled();
+    const messages = deps.openai.chat.mock.calls[1][0].messages as {
+      role: string;
+      content: string;
+    }[];
+    return messages.find((m) => m.role === 'tool')?.content;
+  }
+
+  const lead = {
+    hizmet: 'bireysel',
+    ad_soyad: 'Ayşe',
+    arama_saati: '14:00',
+    ozet: 'Özet',
+  };
+
+  it('Instagram’da telefon yoksa canlıdaki gibi telefon ister', async () => {
+    expect(await toolResult('lead_tool', lead)).toContain(
+      'Telefon numarası alınmadan',
+    );
+  });
+
+  it('telefon verildiyse başarı metnini döner', async () => {
+    expect(
+      await toolResult('lead_tool', { ...lead, telefon: '905551112233' }),
+    ).toContain('Arama talebi kaydedildi');
+  });
+
+  it('geçersiz devir sebebinde canlıdaki metni döner', async () => {
+    expect(await toolResult('personel_aktar_tool', { sebep: 'x' })).toBe(
+      'Geçersiz devir sebebi.',
+    );
   });
 });

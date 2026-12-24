@@ -3,6 +3,10 @@ import { ConfigService } from '@nestjs/config';
 
 const CHAT_URL = 'https://api.openai.com/v1/chat/completions';
 const EMBEDDINGS_URL = 'https://api.openai.com/v1/embeddings';
+const DEFAULT_CHAT_MODEL = 'gpt-6-luna';
+// Bu aileler araçları yalnızca reasoning_effort "none" ile kabul eder ve
+// temperature almaz.
+const REASONING_MODEL = /^gpt-[56](?!\d)/;
 const DEFAULT_CHAT_TIMEOUT_MS = 30000;
 const EMBED_TIMEOUT_MS = 15000;
 // Yeniden deneme beklemeleri; uzunluk en fazla deneme sayısını belirler.
@@ -77,18 +81,25 @@ export class OpenAiClient {
     timeoutMs?: number;
   }): Promise<ChatResult> {
     const apiKey = this.requireApiKey();
+    const model =
+      input.model ||
+      this.config.get<string>('OPENAI_MODEL') ||
+      DEFAULT_CHAT_MODEL;
+    const reasoning = REASONING_MODEL.test(model);
     const body: Record<string, unknown> = {
-      model:
-        input.model ?? this.config.get<string>('OPENAI_MODEL', 'gpt-4o-mini'),
+      model,
       messages: input.messages,
     };
+    if (reasoning) {
+      body.reasoning_effort = 'none';
+    }
     if (input.tools && input.tools.length > 0) {
       body.tools = input.tools;
     }
     if (input.maxTokens !== undefined) {
-      body.max_tokens = input.maxTokens;
+      body.max_completion_tokens = input.maxTokens;
     }
-    if (input.temperature !== undefined) {
+    if (input.temperature !== undefined && !reasoning) {
       body.temperature = input.temperature;
     }
 

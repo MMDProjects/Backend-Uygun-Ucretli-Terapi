@@ -466,8 +466,34 @@ describe('WebhooksService', () => {
           externalContactId: 'ig-user-1',
           metaMessageId: 'mid.echo',
           content: 'Merhaba',
+          timestamp: new Date(1700000000000),
         },
       ]);
+    });
+
+    it.each([
+      ['saniye gibi', 1700000000],
+      ['eksik', undefined],
+      ['sayı olmayan', 'dün'],
+    ])('%s zaman değeri kullanılmaz', (_label, timestamp) => {
+      const [result] = service.extractInstagramEchoes({
+        object: 'instagram',
+        entry: [
+          {
+            id: 'entry-1',
+            messaging: [
+              {
+                sender: { id: 'ig-page-1' },
+                recipient: { id: 'ig-user-1' },
+                timestamp: timestamp as number,
+                message: { mid: 'mid.echo', text: 'Merhaba', is_echo: true },
+              },
+            ],
+          },
+        ],
+      });
+
+      expect(result).not.toHaveProperty('timestamp');
     });
   });
 
@@ -959,6 +985,7 @@ describe('WebhooksService', () => {
           externalContactId: 'ig-user-1',
           metaMessageId: 'mid.sb-echo',
           content: 'Eski bot',
+          timestamp: new Date(1700000000000),
           standby: true,
         },
       ]);
@@ -1120,6 +1147,34 @@ describe('WebhooksService', () => {
       prisma.message.create.mockResolvedValue({ id: 'msg-agent' });
       prisma.conversation.update.mockResolvedValue({ id: 'conv-1' });
     }
+
+    it('mesajı Meta’daki gönderim zamanıyla kaydeder, lastMessageAt işleme anıdır', async () => {
+      settings.getEffectiveMode.mockResolvedValue('SHADOW');
+      arrangeKnownContact();
+      const sentAt = new Date(1700000000000);
+
+      await runEcho({ ...echo, timestamp: sentAt });
+
+      expect(prisma.message.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ createdAt: sentAt }),
+      });
+      const { lastMessageAt } =
+        prisma.conversation.update.mock.calls[0][0].data;
+      expect(lastMessageAt).not.toEqual(sentAt);
+    });
+
+    it('echo taslağa bağlanmaz: eşleşme yalnız gönderilmiş kayıtlarda aranır', async () => {
+      arrangeKnownContact();
+
+      await runEcho(echo);
+
+      expect(prisma.message.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ isDraft: false }),
+        }),
+      );
+      expect(prisma.message.update).not.toHaveBeenCalled();
+    });
 
     it('SHADOW modunda mesajı kaydeder ama konuşmayı devralmaz', async () => {
       settings.getEffectiveMode.mockResolvedValue('SHADOW');
