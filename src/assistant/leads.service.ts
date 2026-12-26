@@ -1,5 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Channel, Contact, Prisma, ServiceType } from '@prisma/client';
+import {
+  Channel,
+  Contact,
+  LeadStatus,
+  Prisma,
+  ServiceType,
+} from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { MailService } from '../mail/mail.service';
@@ -29,6 +35,11 @@ const SERVICE_MAP: Record<string, ServiceType> = {
 };
 
 const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
+// Bu süre içinde aynı kişi ve hizmet için yeni bilgi gelirse açık kayıt güncellenir.
+const UPDATE_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+const normalizeName = (value: string): string =>
+  value.trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
 
 // Kayıt öncesi girdi kontrolü; hata yoksa null. Gölge turu da aynı metni kullanır.
 export function leadInputError(
@@ -85,15 +96,40 @@ export class LeadsService {
     const recent = await this.prisma.lead.findFirst({
       where: {
         conversationId: conversation.id,
-        createdAt: { gte: new Date(Date.now() - DUPLICATE_WINDOW_MS) },
+        createdAt: { gte: new Date(Date.now() - UPDATE_WINDOW_MS) },
       },
-      select: { id: true },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        createdAt: true,
+        status: true,
+        serviceType: true,
+        fullName: true,
+        preferredCallTime: true,
+        phone: true,
+      },
     });
-    if (recent) {
+    const sameRequest =
+      !!recent &&
+      recent.status === LeadStatus.YENI &&
+      recent.serviceType === serviceType &&
+      normalizeName(recent.fullName) === normalizeName(args.ad_soyad ?? '');
+    if (
+      recent &&
+      sameRequest &&
+      (recent.preferredCallTime !== args.arama_saati || recent.phone !== phone)
+    ) {
+      return this.updateOpenLead(recent.id, serviceType, phone, args);
+    }
+    if (
+      recent &&
+      (sameRequest ||
+        recent.createdAt.getTime() >= Date.now() - DUPLICATE_WINDOW_MS)
+    ) {
       return {
         ok: false,
         message:
-          'Bu konuşma için son 10 dakika içinde zaten bir arama talebi kaydedildi. Yeni bir talep açmayın.',
+          'Bu konuşma için zaten bir arama talebi kaydedildi. Yeni bir talep açmayın.',
       };
     }
 
@@ -164,5 +200,29 @@ export class LeadsService {
       ok: true,
       message: leadSavedMessage(args.arama_saati),
     };
+  }
+
+  private async updateOpenLead(
+    leadId: string,
+    serviceType: ServiceType,
+    phone: string | null,
+    args: LeadToolArgs,
+  ): Promise<LeadToolResult> {
+    await this.prisma.lead.update({
+      where: { id: leadId },
+      data: {
+        preferredCallTime: args.arama_saati,
+        phone,
+        summary: args.ozet,
+      },
+    });
+    this.inboxEvents.emit('counts.changed', {});
+    this.notifications
+      .notifyAdmins(
+        'INFO',
+        `Arama talebi güncellendi: ${args.ad_soyad}, ${args.arama_saati}, ${serviceType}`,
+      )
+      .catch(() => {});
+    return { ok: true, message: leadSavedMessage(args.arama_saati) };
   }
 }

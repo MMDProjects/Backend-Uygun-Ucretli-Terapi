@@ -32,6 +32,7 @@ import {
 import { HandoffService } from './handoff.service';
 import { InboxEventsService } from '../inbox-events/inbox-events.service';
 import { CRISIS_MESSAGE } from './crisis-message';
+import { buildTurnNotes } from './turn-notes';
 import { AssistantSettingsService } from './assistant-settings.service';
 import { CrisisAlertService } from './crisis-alert.service';
 import {
@@ -102,6 +103,17 @@ interface PendingTurn {
   hasText: boolean;
   draftOnly: boolean;
 }
+
+const FOREIGN_LETTERS = /(?!\p{Script=Latin})\p{L}+/gu;
+
+// Model arada başka alfabeden anlamsız harf üretiyor; danışan o alfabeyle
+// yazmadıysa cevaptan atılır.
+const stripForeignScript = (reply: string, history: OpenAiMessage[]): string =>
+  history.some(
+    (m) => m.role === 'user' && String(m.content).match(FOREIGN_LETTERS),
+  )
+    ? reply
+    : reply.replace(FOREIGN_LETTERS, '').trim();
 
 const isUnsupported = (content: string): boolean =>
   content.startsWith(UNSUPPORTED_PREFIX);
@@ -182,6 +194,9 @@ export class AssistantService {
   private readonly logger = new Logger(AssistantService.name);
   private readonly queues = new Map<string, Promise<void>>();
   private readonly pendingTurns = new Map<string, PendingTurn>();
+  // Konuşma başına gelen metin mesajı sayacı: cevap hazırlanırken yeni metin
+  // geldiyse eski cevap atılır, ikisini yeni tur cevaplar.
+  private readonly textSeq = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -209,9 +224,13 @@ export class AssistantService {
     const kind = opts?.kind ?? 'text';
     const draftOnly = opts?.draftOnly === true;
     const delay = this.debounceMs();
+    if (kind === 'text') {
+      this.textSeq.set(conversationId, this.currentSeq(conversationId) + 1);
+    }
     if (delay <= 0) {
+      const seq = this.currentSeq(conversationId);
       return this.enqueue(conversationId, () =>
-        this.runIncoming(conversationId, latestText, kind, draftOnly),
+        this.runIncoming(conversationId, latestText, kind, draftOnly, seq),
       );
     }
 
@@ -224,12 +243,14 @@ export class AssistantService {
     const pendingDraftOnly = previous?.draftOnly === true || draftOnly;
     const timer = setTimeout(() => {
       this.pendingTurns.delete(conversationId);
+      const seq = this.currentSeq(conversationId);
       void this.enqueue(conversationId, () =>
         this.runIncoming(
           conversationId,
           latestText,
           hasText ? 'text' : 'unsupported',
           pendingDraftOnly,
+          seq,
         ),
       );
     }, delay);
@@ -259,6 +280,10 @@ export class AssistantService {
         opts?.draftOnly === true,
       ),
     );
+  }
+
+  private currentSeq(conversationId: string): number {
+    return this.textSeq.get(conversationId) ?? 0;
   }
 
   private enqueue(
@@ -356,6 +381,7 @@ export class AssistantService {
     latestText: string,
     kind: MessageKind,
     draftOnly: boolean,
+    seq: number,
   ): Promise<void> {
     const mode = await this.currentMode();
     if (mode === AssistantMode.OFF) {
@@ -414,7 +440,7 @@ export class AssistantService {
         );
       }
 
-      const tags = `${this.promptBuilder.buildChannelTag(conversation.channel, conversation.contact.phone)} ${this.promptBuilder.buildNowTag(new Date())}`;
+      const tags = `${this.promptBuilder.buildChannelTag(conversation.channel, conversation.contact.phone)} ${this.promptBuilder.buildNowTag(new Date())}${buildTurnNotes(history)}`;
       const messages = await this.buildMessages({
         search,
         history,
@@ -427,17 +453,26 @@ export class AssistantService {
       const retrieval = toRetrieval(query, search);
 
       const {
-        text: finalText,
+        text: replyText,
         handedOffByTool,
+        usedTool,
         calls,
       } = await this.runToolLoop(conversation, messages, {
         shadow,
         simulate: false,
       });
+      const finalText = replyText && stripForeignScript(replyText, history);
       // LLM çalışırken personel panelden devraldıysa bot cevabı gönderilmez.
       if (!handedOffByTool && !(await this.isStillBotActive(conversationId))) {
         this.logger.log(
           `Personel devraldı, bot yanıtı gönderilmedi (${conversationId})`,
+        );
+        return;
+      }
+      // Araç çalıştıysa kayıt ya da devir yapılmıştır; cevabı yine gönderilir.
+      if (!usedTool && this.currentSeq(conversationId) !== seq) {
+        this.logger.log(
+          `Yeni mesaj geldi, eski yanıt atıldı (${conversationId})`,
         );
         return;
       }
@@ -751,6 +786,7 @@ export class AssistantService {
   ): Promise<{
     text: string | null;
     handedOffByTool: boolean;
+    usedTool: boolean;
     calls: DraftTool[];
   }> {
     const tools = ASSISTANT_TOOLS as OpenAiToolSchema[];
@@ -761,6 +797,7 @@ export class AssistantService {
     };
     const tuning = this.chatTuning();
     let handedOffByTool = false;
+    let usedTool = false;
 
     for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
       const result = await this.openai.chat({ messages, tools, ...tuning });
@@ -768,9 +805,11 @@ export class AssistantService {
         return {
           text: result.content?.trim() || null,
           handedOffByTool,
+          usedTool,
           calls: ctx.calls,
         };
       }
+      usedTool = true;
       // Gölge modda devir yapılmaz; bu yüzden bayrak kalkmaz.
       if (
         !opts.shadow &&
@@ -804,6 +843,7 @@ export class AssistantService {
     return {
       text: last.content?.trim() || null,
       handedOffByTool,
+      usedTool,
       calls: ctx.calls,
     };
   }

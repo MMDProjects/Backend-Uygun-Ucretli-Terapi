@@ -67,7 +67,10 @@ export async function buildContactContext(
   const lines: string[] = [];
 
   if (contact.fullName) {
-    lines.push(`- Ad soyad: ${contact.fullName}`);
+    // Çoğu kayıtta bu yalnız profil adıdır; arama talebi için yeterli sayılmaz.
+    lines.push(
+      `- Profil adı: ${contact.fullName} (arama talebi için ad soyadı kişinin kendisinden iste)`,
+    );
   }
   if (contact.age !== null && contact.age !== undefined) {
     lines.push(`- Yaş: ${contact.age}`);
