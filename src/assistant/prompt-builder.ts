@@ -117,6 +117,26 @@ export class PromptBuilder {
     const weekday = value('weekday');
     const hour = value('hour');
     const minute = value('minute');
-    return `[ŞU AN: ${day} ${month} ${year} ${weekday} ${hour}:${minute}, ${ISTANBUL_TZ}]`;
+    return `[ŞU AN: ${day} ${month} ${year} ${weekday} ${hour}:${minute}, ${ISTANBUL_TZ}. ${nextCallWindow(date, weekday, Number(hour))}]`;
   }
+}
+
+// Model "Cuma akşamı → Cumartesi" hesabını şaşırıyor; gün burada hesaplanır.
+// Arama ekibi Pazartesi-Cumartesi 10:00-18:00 (resmî tatiller hesaba katılmaz).
+function nextCallWindow(date: Date, weekday: string, hour: number): string {
+  const open = weekday !== 'Pazar';
+  if (open && hour >= 10 && hour < 18) {
+    return 'Arama ekibi şu an çalışıyor';
+  }
+  if (open && hour < 10) {
+    return 'Arama ekibi en erken bugün 10:00’da arar';
+  }
+  if (weekday === 'Cumartesi' || weekday === 'Pazar') {
+    return 'Arama ekibi en erken Pazartesi 10:00’da arar';
+  }
+  const tomorrow = new Intl.DateTimeFormat(TR_LOCALE, {
+    timeZone: ISTANBUL_TZ,
+    weekday: 'long',
+  }).format(new Date(date.getTime() + 24 * 60 * 60 * 1000));
+  return `Arama ekibi en erken yarın (${tomorrow}) 10:00’da arar`;
 }

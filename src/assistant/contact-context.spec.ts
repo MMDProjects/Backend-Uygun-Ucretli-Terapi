@@ -48,6 +48,6 @@ describe('buildContactContext önceki konuşma özeti', () => {
     );
 
     expect(result).not.toContain('Önceki konuşma özeti');
-    expect(result).toContain('Ad soyad: Ayşe Y.');
+    expect(result).toContain('Profil adı: Ayşe Y.');
   });
 });

@@ -526,6 +526,77 @@ describe('bekleme süresi (debounce)', () => {
     );
   });
 
+  it('cevap hazırlanırken yeni metin gelirse eski cevap gönderilmez', async () => {
+    const deps = buildDeps('LIVE', { ASSISTANT_DEBOUNCE_MS: '5000' });
+    let finishFirst: (value: unknown) => void = () => {};
+    deps.openai.chat
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (finishFirst = resolve)),
+      )
+      .mockResolvedValue({ content: 'ikinci', toolCalls: [] });
+
+    void deps.service.handleIncoming('conv-1', 'bir');
+    jest.advanceTimersByTime(5000);
+    await flushPromises();
+    void deps.service.handleIncoming('conv-1', 'iki');
+    finishFirst({ content: 'birinci', toolCalls: [] });
+    await flushPromises();
+    jest.advanceTimersByTime(5000);
+    await flushPromises();
+
+    expect(deps.metaSender.sendText).toHaveBeenCalledTimes(1);
+    expect(deps.metaSender.sendText).toHaveBeenCalledWith(
+      'WHATSAPP',
+      '905550001122',
+      'ikinci',
+    );
+  });
+
+  it.each([
+    ['merhaba', 'Tabii 🌺 исидики', 'Tabii 🌺'],
+    ['Здравствуйте', 'Да 🌺', 'Да 🌺'],
+  ])(
+    'danışan yazmadığı alfabedeki harfler cevaptan atılır: %s',
+    async (question, raw, sent) => {
+      const deps = buildDeps('LIVE', { ASSISTANT_DEBOUNCE_MS: '5000' });
+      deps.prisma.message.findMany.mockResolvedValue([
+        { senderType: 'CLIENT', content: question },
+      ]);
+      deps.openai.chat.mockResolvedValue({ content: raw, toolCalls: [] });
+
+      void deps.service.handleIncoming('conv-1', question);
+      jest.advanceTimersByTime(5000);
+      await flushPromises();
+
+      expect(deps.metaSender.sendText).toHaveBeenCalledWith(
+        'WHATSAPP',
+        '905550001122',
+        sent,
+      );
+    },
+  );
+
+  it('cevap hazırlanırken yalnız medya gelirse metin cevabı gönderilir', async () => {
+    const deps = buildDeps('LIVE', { ASSISTANT_DEBOUNCE_MS: '5000' });
+    let finishFirst: (value: unknown) => void = () => {};
+    deps.openai.chat.mockImplementationOnce(
+      () => new Promise((resolve) => (finishFirst = resolve)),
+    );
+
+    void deps.service.handleIncoming('conv-1', 'bir');
+    jest.advanceTimersByTime(5000);
+    await flushPromises();
+    void deps.service.handleIncoming('conv-1', MEDIA, { kind: 'unsupported' });
+    finishFirst({ content: 'birinci', toolCalls: [] });
+    await flushPromises();
+
+    expect(deps.metaSender.sendText).toHaveBeenCalledWith(
+      'WHATSAPP',
+      '905550001122',
+      'birinci',
+    );
+  });
+
   it('kriz geldiğinde bekleyen turu iptal eder', async () => {
     const deps = buildDeps('LIVE', { ASSISTANT_DEBOUNCE_MS: '5000' });
 

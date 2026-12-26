@@ -9,6 +9,7 @@ function buildPrismaMock() {
     lead: {
       findFirst: jest.fn<any, any>().mockResolvedValue(null),
       create: jest.fn<any, any>().mockResolvedValue({ id: 'lead-1' }),
+      update: jest.fn<any, any>().mockResolvedValue({ id: 'lead-old' }),
     },
     contact: {
       update: jest.fn<any, any>().mockResolvedValue({}),
@@ -23,6 +24,19 @@ const baseArgs: LeadToolArgs = {
   arama_saati: 'yarın 14:00',
   ozet: 'GİZLİ ÖZET METNİ',
 };
+
+function openLead(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'lead-old',
+    createdAt: new Date(),
+    status: 'YENI',
+    serviceType: 'BIREYSEL',
+    fullName: 'Ayşe Yılmaz',
+    preferredCallTime: 'yarın 14:00',
+    phone: '905551112233',
+    ...overrides,
+  };
+}
 
 describe('LeadsService', () => {
   let prisma: ReturnType<typeof buildPrismaMock>;
@@ -61,7 +75,7 @@ describe('LeadsService', () => {
   });
 
   it('aynı konuşmada son 10 dakikada lead varsa tekrar kaydetmez', async () => {
-    prisma.lead.findFirst.mockResolvedValueOnce({ id: 'lead-old' });
+    prisma.lead.findFirst.mockResolvedValueOnce(openLead({ status: 'ARANDI' }));
 
     const result = await service.createFromTool(
       { id: 'conv-1', channel: 'WHATSAPP' },
@@ -78,7 +92,57 @@ describe('LeadsService', () => {
     expect(prisma.lead.create).not.toHaveBeenCalled();
   });
 
-  it('10 dakika penceresi son 10 dakikayı kapsayan bir tarih ile sorgulanır', async () => {
+  it('aynı kişi ve hizmet için saat değişirse açık kaydı günceller', async () => {
+    prisma.lead.findFirst.mockResolvedValueOnce(
+      openLead({ createdAt: new Date(Date.now() - 80 * 60 * 1000) }),
+    );
+
+    const result = await service.createFromTool(
+      { id: 'conv-1', channel: 'WHATSAPP' },
+      { id: 'contact-1', phone: '905551112233' },
+      { ...baseArgs, ad_soyad: 'ayşe  YILMAZ', arama_saati: 'yarın 16:00' },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(prisma.lead.create).not.toHaveBeenCalled();
+    expect(prisma.lead.update).toHaveBeenCalledWith({
+      where: { id: 'lead-old' },
+      data: expect.objectContaining({ preferredCallTime: 'yarın 16:00' }),
+    });
+  });
+
+  it('aynı talep değişmeden gelirse 10 dakikadan sonra da ikinci kayıt açmaz', async () => {
+    prisma.lead.findFirst.mockResolvedValueOnce(
+      openLead({ createdAt: new Date(Date.now() - 80 * 60 * 1000) }),
+    );
+
+    const result = await service.createFromTool(
+      { id: 'conv-1', channel: 'WHATSAPP' },
+      { id: 'contact-1', phone: '905551112233' },
+      baseArgs,
+    );
+
+    expect(result.ok).toBe(false);
+    expect(prisma.lead.create).not.toHaveBeenCalled();
+    expect(prisma.lead.update).not.toHaveBeenCalled();
+  });
+
+  it('başka bir kişi için 10 dakikadan sonra yeni kayıt açar', async () => {
+    prisma.lead.findFirst.mockResolvedValueOnce(
+      openLead({ createdAt: new Date(Date.now() - 80 * 60 * 1000) }),
+    );
+
+    const result = await service.createFromTool(
+      { id: 'conv-1', channel: 'WHATSAPP' },
+      { id: 'contact-1', phone: '905551112233' },
+      { ...baseArgs, ad_soyad: 'Can Yılmaz' },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(prisma.lead.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('tekrar sorgusu son 24 saati kapsar', async () => {
     const before = Date.now();
     await service.createFromTool(
       { id: 'conv-1', channel: 'WHATSAPP' },
@@ -87,8 +151,8 @@ describe('LeadsService', () => {
     );
     const where = prisma.lead.findFirst.mock.calls[0][0].where;
     const since = (where.createdAt.gte as Date).getTime();
-    expect(before - since).toBeGreaterThanOrEqual(10 * 60 * 1000 - 5);
-    expect(before - since).toBeLessThanOrEqual(10 * 60 * 1000 + 1000);
+    expect(before - since).toBeGreaterThanOrEqual(24 * 3600 * 1000 - 5);
+    expect(before - since).toBeLessThanOrEqual(24 * 3600 * 1000 + 1000);
   });
 
   it("Instagram'da telefon argümandan geldiyse Contact.phone yazılır ve lead oluşturulur", async () => {

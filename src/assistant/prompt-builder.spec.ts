@@ -172,8 +172,19 @@ describe('PromptBuilder', () => {
       const date = new Date('2026-10-22T11:35:00Z');
 
       expect(builder.buildNowTag(date)).toBe(
-        '[ŞU AN: 22 Ekim 2026 Perşembe 14:35, Europe/Istanbul]',
+        '[ŞU AN: 22 Ekim 2026 Perşembe 14:35, Europe/Istanbul. Arama ekibi şu an çalışıyor]',
       );
+    });
+
+    it.each([
+      ['2026-12-25T15:25:00Z', 'yarın (Cumartesi) 10:00'],
+      ['2026-12-26T16:00:00Z', 'Pazartesi 10:00'],
+      ['2026-12-27T09:00:00Z', 'Pazartesi 10:00'],
+      ['2026-12-28T05:00:00Z', 'bugün 10:00'],
+    ])('mesai dışında en yakın arama gününü yazar: %s', (at, expected) => {
+      const { builder } = build();
+
+      expect(builder.buildNowTag(new Date(at))).toContain(expected);
     });
   });
 
