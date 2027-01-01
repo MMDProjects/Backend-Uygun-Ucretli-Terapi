@@ -24,9 +24,13 @@ export function buildTurnNotes(history: OpenAiMessage[]): string {
   const said = (pattern: RegExp) => ours.some((text) => pattern.test(text));
   const notes: string[] = [];
   const ageKnown = client.some((text) => AGE.test(text));
-  if (client.some((text) => PRICE_QUESTION.test(text)) && !said(PRICE_ANSWER)) {
+  const priceAsks = client.filter((text) => PRICE_QUESTION.test(text)).length;
+  if (priceAsks > 0 && !said(PRICE_ANSWER)) {
     notes.push(
-      'Danışan ücret sordu, henüz TL ile cevaplanmadı. Hizmet türü belliyse (kendisi ya da yetişkin, çocuk, çift, aile) cevabın tek seans ücretiyle başlasın; yaşı bilmesen de yaz. EMDR ücretini yalnız danışan EMDR derse yaz. Belli değilse ücret yazma.' +
+      'Danışan ücret sordu, henüz TL ile cevaplanmadı. Hizmet türü belliyse (kendisi ya da yetişkin, çocuk, çift, aile) cevabın tek seans ücretiyle başlasın; yaşı bilmesen de yaz. EMDR ücretini yalnız danışan EMDR derse yaz. ' +
+        (priceAsks > 1
+          ? 'Ücret ikinci kez soruluyor: hizmet türü belli değilse de tablodaki bireysel ve çift/aile/EMDR tek seans ücretlerini birlikte yaz, sonra kimin için olduğunu sor.'
+          : 'Belli değilse ücret yazma.') +
         (ageKnown ? '' : ' Yaş henüz bilinmiyor: ücretten sonra yaşı sor.'),
     );
   }

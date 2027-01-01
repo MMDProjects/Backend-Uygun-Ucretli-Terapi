@@ -45,6 +45,17 @@ describe('buildTurnNotes', () => {
     expect(notes).toContain('tanıtım ve hizmet alanları');
   });
 
+  it('ücret ikinci kez sorulursa hizmet türü belli olmadan da yazdırır', () => {
+    const notes = buildTurnNotes([
+      user('Seans ücreti ne kadar?'),
+      bot('Hangi konuda ve kimin için destek arıyorsunuz?'),
+      user('Seans ücreti ne kadar?'),
+    ]);
+
+    expect(notes).toContain('ikinci kez soruluyor');
+    expect(notes).not.toContain('ücret yazma');
+  });
+
   it('yalnız sayıdan oluşan cevabı yaş sayar', () => {
     expect(buildTurnNotes([bot('Kaç yaşındasınız?'), user('39')])).toContain(
       'Yaş bu sohbette verildi',
