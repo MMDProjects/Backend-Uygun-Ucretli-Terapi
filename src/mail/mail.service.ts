@@ -405,7 +405,13 @@ export class MailService {
     `;
     const html = this.buildEmailHtml('Acil Kriz Bildirimi', body);
     for (const email of data.to) {
-      await this.send(email, '', 'ACİL: Kriz bildirimi — Elif', html);
+      // Brevo boş alıcı adını 400 ile reddediyor ("name is missing in to").
+      await this.send(
+        email,
+        'Yeçamer Ekibi',
+        'ACİL: Kriz bildirimi — Elif',
+        html,
+      );
     }
   }
 }
